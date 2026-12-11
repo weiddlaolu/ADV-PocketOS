@@ -138,3 +138,51 @@ M5Launcher 里选择该文件安装（写入 0x10000）
 - 天气数据：Open-Meteo
 
 本固件因链接 GPL-3.0 的 ESP8266Audio，整体以 **GPL-3.0** 发布，源码随固件一并公开。
+
+---
+
+## 八、如何自己编译
+
+本项目用 PlatformIO，需要 Python 3.10+。
+
+```bash
+pip install platformio
+git clone https://github.com/weiddlaolu/ADV-PocketOS.git
+cd ADV-PocketOS
+pio run -e cardputer
+```
+
+**第三方库**（仓库里没放，运行时自动下载或手动装）：
+
+| 库 | 版本 | 用途 |
+|---|---|---|
+| M5Unified | 0.3.1+ | 板级驱动（屏、键、音频、IMU） |
+| M5Cardputer | 1.1.1+ | Cardputer 键盘/外设封装 |
+| M5GFX | 0.2.x | 显示驱动 |
+| ESP8266Audio | 1.9.7 | MP3 解码 |
+| ArduinoJson | 7.x | JSON 解析（天气） |
+| PubSubClient | 2.8 | MQTT 聊天 |
+
+手动安装：
+
+```bash
+pio pkg install --library "m5stack/M5Unified"
+pio pkg install --library "m5stack/M5Cardputer"
+pio pkg install --library "earlephilhower/ESP8266Audio"
+pio pkg install --library "bblanchon/ArduinoJson"
+pio pkg install --library "knolleary/PubSubClient"
+```
+
+烧录（ESP32-S3 原生 USB 握手失败时，按住 G0 再复位）：
+
+```bash
+pio run -e cardputer -t upload
+```
+
+或者用 esptool 直写：
+
+```bash
+esptool.py --chip esp32s3 --port COM3 --baud 460800 write_flash \
+  --flash_mode dio --flash_freq 80m --flash_size 8MB \
+  0x10000 .pio/build/cardputer/firmware.bin
+```
