@@ -35,7 +35,7 @@
 #define NTP_SERVER        "ntp.aliyun.com"
 
 // ---------- 聊天（MQTT，无需自建服务器）----------
-#define MQTT_HOST     "broker.hivemq.com"
+#define MQTT_HOST     "broker.emqx.io"   // hivemq 在国内被 DNS 污染，换 EMQX 公共服务器
 #define MQTT_PORT     1883
 #define MQTT_TOPIC    "advpocketos/room1"
 #define CHAT_MAX     40              // 本地保留消息条数
