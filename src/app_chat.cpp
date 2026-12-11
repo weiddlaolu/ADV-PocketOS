@@ -1,0 +1,225 @@
+#include <M5Unified.h>
+#include <WiFi.h>
+#include <PubSubClient.h>
+#include "config.h"
+#include "ui.h"
+#include "input.h"
+#include "pinyin.h"
+#include "sound.h"
+#include "net.h"
+#include "apps.h"
+
+namespace AppChat {
+
+static WiFiClient s_wifiClient;
+static PubSubClient s_mqtt(s_wifiClient);
+
+static String s_msgs[CHAT_MAX];
+static int s_n = 0;
+static int s_scroll = 0;        // 0 = 最新在底部
+static String s_input;
+static String s_nick;
+static String s_status = "未连接";
+static void draw();
+static bool s_typing = false;
+
+// ---- 迷你拼音输入法状态 ----
+static bool s_pyMode = false;
+static char s_py[16] = {0};
+static int  s_pyLen = 0;
+static PinyinResult s_cand;
+static int  s_page = 0;
+
+// 删除末尾一个完整 UTF-8 字符（中文占 3 字节，不能按字节删）
+static void utf8Pop(String& str) {
+  int len = str.length();
+  if (!len) return;
+  int i = len - 1;
+  int back = 1;
+  while (i > 0 && ((uint8_t)str[i] & 0xC0) == 0x80 && back < 4) { i--; back++; }
+  str.remove(len - back);
+}
+
+static void trimMsgs() {
+  if (s_n > CHAT_MAX) {
+    for (int i = 1; i < s_n; i++) s_msgs[i - 1] = s_msgs[i];
+    s_n = CHAT_MAX;
+  }
+}
+
+static void pushMsg(const String& who, const String& text) {
+  if (s_n >= CHAT_MAX) {
+    for (int i = 1; i < CHAT_MAX; i++) s_msgs[i - 1] = s_msgs[i];
+    s_n = CHAT_MAX - 1;
+  }
+  s_msgs[s_n++] = who + ": " + text;
+  s_scroll = 0;
+}
+
+static void onMessage(char* topic, byte* payload, unsigned int len) {
+  String s;
+  for (unsigned int i = 0; i < len; i++) s += (char)payload[i];
+  int bar = s.indexOf('|');
+  if (bar < 0) { pushMsg("anon", s); return; }
+  pushMsg(s.substring(0, bar), s.substring(bar + 1));
+}
+
+static String macNick() {
+  uint64_t mac = ESP.getEfuseMac();
+  char b[16];
+  snprintf(b, sizeof(b), "ADV-%04X", (uint16_t)(mac & 0xFFFF));
+  return String(b);
+}
+
+static bool mqttConnect() {
+  if (!Net::online()) { s_status = "无 WiFi"; return false; }
+  if (s_mqtt.connected()) return true;
+  s_mqtt.setServer(MQTT_HOST, MQTT_PORT);
+  s_mqtt.setCallback(onMessage);
+  String cid = s_nick + "-" + String(esp_random() % 1000);
+  s_status = "连接中…";
+  draw();
+  if (s_mqtt.connect(cid.c_str())) {
+    s_mqtt.subscribe(MQTT_TOPIC);
+    s_status = "在线 " + s_nick;
+    return true;
+  }
+  s_status = "MQTT 连接失败";
+  return false;
+}
+
+static void draw() {
+  UI::starfield(millis());
+  char t[40];
+  snprintf(t, sizeof(t), "聊天 %s %s", s_nick.c_str(), s_pyMode ? "[中]" : "[EN]");
+  UI::title(t);
+
+  // 消息区（4 行）
+  int first = s_n - 4 - s_scroll * 1;
+  if (first < 0) first = 0;
+  for (int i = 0; i < 4; i++) {
+    int idx = first + i;
+    if (idx >= s_n) break;
+    UI::t12(4, 20 + i * 17, s_msgs[idx].c_str(), i == 3 ? UI::C_WHITE : UI::C_DIM);
+  }
+
+  // 输入条
+  UI::c().drawRect(2, 100, 236, 20, UI::C_WHITE);
+  UI::c().fillRect(3, 101, 234, 18, 0x18E3);
+  String shown = s_input;
+  if (s_typing) shown += "_";
+  if (!shown.length()) shown = "按字母输入，Enter 发送";
+  UI::t12(6, 104, shown.c_str(), s_input.length() ? UI::C_YELLOW : UI::C_DIM);
+
+  // 拼音候选条（= 键切换中英）
+  if (s_pyMode) {
+    char cb[96];
+    int n = snprintf(cb, sizeof(cb), "拼%s", s_py);
+    for (int i = 0; i < s_cand.cnt; i++)
+      n += snprintf(cb + n, sizeof(cb) - n, " %d:%s", i + 1, s_cand.list[i]);
+    if (!s_cand.cnt) snprintf(cb + n, sizeof(cb) - n, " 输字母");
+    else {
+      int pages = (s_cand.total + PY_CAND_MAX - 1) / PY_CAND_MAX;
+      if (pages > 1) snprintf(cb + n, sizeof(cb) - n, " ↑↓%d/%d", s_page + 1, pages);
+    }
+    UI::t12(6, 88, cb, UI::C_GREEN);
+  }
+
+  UI::statusBar(s_status.c_str());
+  UI::push();
+}
+
+void enter() {
+  s_nick = macNick();
+  s_n = 0;
+  s_input = "";
+  s_scroll = 0;
+  s_typing = false;
+  s_status = Net::online() ? "连接中…" : "无 WiFi";
+  draw();
+  if (Net::online()) mqttConnect();
+  draw();
+}
+
+bool loop() {
+  if (s_mqtt.connected()) {
+    s_mqtt.loop();
+    static uint32_t t = 0;
+    if (millis() - t > 1500) { t = millis(); draw(); }
+  } else {
+    static uint32_t rt = 0;
+    if (millis() - rt > 5000) {
+      rt = millis();
+      if (mqttConnect()) { draw(); }
+    }
+  }
+
+  KeyEvt e;
+  if (inputPoll(e)) {
+    if (e.back) {
+      s_mqtt.disconnect();
+      return false;
+    }
+    if ((e.up || e.down) && s_pyMode && s_cand.total > PY_CAND_MAX) {
+      int pages = (s_cand.total + PY_CAND_MAX - 1) / PY_CAND_MAX;
+      s_page = e.down ? (s_page + 1) % pages : (s_page + pages - 1) % pages;
+      pinyin_search(s_py, s_page, &s_cand);
+      Sound::key(); draw();
+    }
+    else if (e.up)        { s_scroll = min(s_n - 1, s_scroll + 1); Sound::key(); draw(); }
+    else if (e.down) { s_scroll = max(0, s_scroll - 1); Sound::key(); draw(); }
+    else if (e.del)  {
+      if (s_pyMode && s_pyLen > 0) { s_py[--s_pyLen] = 0; s_page = 0; if (s_pyLen) pinyin_search(s_py, 0, &s_cand); else s_cand.cnt = 0; }
+      else { utf8Pop(s_input); }
+      s_typing = true; Sound::key(); draw();
+    }
+    else if (e.ok) {
+      if (s_input.length()) {
+        String payload = s_nick + "|" + s_input;
+        bool sent = false;
+        if (s_mqtt.connected()) sent = s_mqtt.publish(MQTT_TOPIC, payload.c_str());
+        if (sent) {
+          pushMsg(s_nick, s_input);
+          Sound::ok();
+        } else {
+          s_status = "发送失败";
+          Sound::err();
+        }
+        s_input = "";
+        s_typing = false;
+        draw();
+      }
+    } else if (e.space) {
+      if (s_input.length() < 60) s_input += ' ';
+      s_typing = true;
+      Sound::key();
+      draw();
+    } else if (e.ch == '=') {              // = 切换 中文拼音 / 英文
+      s_pyMode = !s_pyMode;
+      s_pyLen = 0; s_py[0] = 0; s_cand.cnt = 0; s_page = 0;
+      Sound::key(); draw();
+    } else if (e.ch) {
+      if (s_pyMode) {
+        if (e.ch >= '1' && e.ch <= '4' && s_cand.cnt) {     // 数字选字
+          int k = e.ch - '1';
+          if (k < s_cand.cnt) s_input += s_cand.list[k];
+          s_pyLen = 0; s_py[0] = 0; s_cand.cnt = 0; s_page = 0;
+        } else if ((e.ch >= 'a' && e.ch <= 'z') || (e.ch >= 'A' && e.ch <= 'Z')) {
+          if (s_pyLen < (int)sizeof(s_py) - 1) {
+            s_py[s_pyLen++] = (e.ch >= 'A' && e.ch <= 'Z') ? (char)(e.ch + 32) : e.ch;
+            s_py[s_pyLen] = 0;
+          }
+          s_page = 0; pinyin_search(s_py, 0, &s_cand);
+        }
+      } else {
+        if (s_input.length() < 60) s_input += e.ch;
+      }
+      s_typing = true;
+      Sound::key();
+      draw();
+    }
+  }
+  return true;
+}
+
+}  // namespace AppChat
