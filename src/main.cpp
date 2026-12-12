@@ -7,23 +7,26 @@
 #include "sound.h"
 #include "net.h"
 #include "apps.h"
+#include "settings.h"
 
 static const char* MENU_NAME[8] = {
   "时间", "音乐", "网络", "遥控器", "易数", "游戏", "天气", "聊天"
 };
 
 const AppDef APPS[] = {
-  {"时间",   UI::IC_TIME,    AppTime::enter,    AppTime::loop},
-  {"音乐",   UI::IC_MUSIC,   AppMusic::enter,   AppMusic::loop},
   {"网络",   UI::IC_NET,     AppWifi::enter,    AppWifi::loop},
+  {"聊天",   UI::IC_CHAT,    AppChat::enter,    AppChat::loop},
+  {"音乐",   UI::IC_MUSIC,   AppMusic::enter,   AppMusic::loop},
+  {"文件",   UI::IC_FILE,    AppFiles::enter,   AppFiles::loop},
+  {"时间",   UI::IC_TIME,    AppTime::enter,    AppTime::loop},
+  {"设置",   UI::IC_SET,     AppSettings::enter,AppSettings::loop},
+  {"天气",   UI::IC_WEATHER, AppWeather::enter, AppWeather::loop},
+  {"游戏",   UI::IC_GAME,    AppGames::enter,   AppGames::loop},
   {"遥控器", UI::IC_REMOTE,  AppIr::enter,      AppIr::loop},
   {"易数",   UI::IC_ICHING,  AppIChing::enter,  AppIChing::loop},
-  {"游戏",   UI::IC_GAME,    AppGames::enter,   AppGames::loop},
-  {"天气",   UI::IC_WEATHER, AppWeather::enter, AppWeather::loop},
-  {"聊天",   UI::IC_CHAT,    AppChat::enter,    AppChat::loop},
-  {"文件",   UI::IC_FILE,    AppFiles::enter,   AppFiles::loop},
 };
-const uint8_t APP_COUNT_N = 9;
+
+const uint8_t APP_COUNT_N = 10;
 
 static bool s_sd = false;
 bool sdReady() { return s_sd; }
@@ -122,23 +125,55 @@ static void drawMenu() {
   int totalW = pages * 10;
   for (int p = 0; p < pages; p++) {
     int x = (SCREEN_W - totalW) / 2 + p * 10;
-    if (p == page) UI::c().fillRect(x, 113, 6, 4, UI::C_CYAN);
-    else           UI::c().drawRect(x, 113, 6, 4, UI::C_DIM);
+    if (p == page) UI::c().fillRoundRect(x, 113, 8, 4, 2, UI::C_CYAN);
+    else           UI::c().drawRoundRect(x, 113, 8, 4, 2, UI::C_DIM);
   }
 
-  UI::statusBar("← → 选择    Enter 打开    Opt 返回");
+  char foot[40];
+  snprintf(foot, sizeof(foot), "← → 选择   Enter 打开   %s", FW_VERSION);
+  UI::statusBar(foot);
   UI::push();
 }
 
+static bool s_scrOff = false;      // 屏幕是否已息屏（前向声明用）
+static void idleTick();            // 前向声明
+
 static void openApp(int idx) {
+  if (idx == 2 && ESP.getFreeHeap() < 90 * 1024) {     // 音乐最吃内存
+    UI::starfield(millis());
+    UI::title("内存不足");
+    UI::tCenter(56, "请重启后再打开音乐", UI::C_RED, 16);
+    UI::statusBar("任意键返回");
+    UI::push();
+    uiWaitMs(1500);
+    drawMenu();
+    return;
+  }
   Sound::ok();
   APPS[idx].enter();
   // 注意：这里不能自己再调 inputPoll——键盘是边沿触发，
   // 外层读一次就把事件消费了，应用内部再读永远为空（方向键/退出失灵的真因）。
   while (APPS[idx].loop()) {
+    idleTick();
     delay(12);
   }
+  if (s_scrOff) { M5.Display.setBrightness(Settings::brightValue()); s_scrOff = false; }
   drawMenu();
+}
+
+// ================= 自动息屏 =================
+static void idleTick() {
+  uint16_t sec = Settings::offSec();
+  if (!sec) {
+    if (s_scrOff) { M5.Display.setBrightness(Settings::brightValue()); s_scrOff = false; }
+    return;
+  }
+  if (millis() - lastEventMs() > (uint32_t)sec * 1000UL) {
+    if (!s_scrOff) { M5.Display.setBrightness(0); s_scrOff = true; }
+  } else if (s_scrOff) {
+    M5.Display.setBrightness(Settings::brightValue());
+    s_scrOff = false;
+  }
 }
 
 // ================= setup / loop =================
@@ -154,11 +189,18 @@ void setup() {
 
   UI::init();
   Sound::begin();
+  Settings::begin();
+  Settings::apply();          // 亮度 + 按键音
   inputBegin();
 
   // SD
   SPI.begin(PIN_SD_SCK, PIN_SD_MISO, PIN_SD_MOSI, PIN_SD_CS);
   s_sd = SD.begin(PIN_SD_CS, SPI, SD_FREQ);
+  if (!s_sd) {                       // 40MHz 不兼容的卡自动回退
+    SD.end();
+    delay(50);
+    s_sd = SD.begin(PIN_SD_CS, SPI, 20000000UL);
+  }
   Serial.printf("SD: %s\n", s_sd ? "ok" : "fail");
 
   bootSequence();
@@ -169,6 +211,7 @@ void setup() {
 }
 
 void loop() {
+  idleTick();
   KeyEvt e;
   if (inputPoll(e)) {
     if (e.left) {

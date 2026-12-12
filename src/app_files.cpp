@@ -3,6 +3,8 @@
 #include <M5Unified.h>
 #include <SD.h>
 #include <WebServer.h>
+#include <esp_ota_ops.h>
+#include <esp_partition.h>
 #include <WiFi.h>
 #include "config.h"
 #include "ui.h"
@@ -36,12 +38,24 @@ static int    s_pn = 0, s_pTop = 0;
 // 删除确认
 static bool   s_armDel = false;
 
+// 局域网 OTA
+static int      s_instPct = -1;       // >=0 表示正在写入
+static esp_ota_handle_t   s_otaH;
+static const esp_partition_t* s_otaP = nullptr;
+static size_t   s_otaDone = 0, s_otaTotal = 0;
+static bool     s_otaBad = false;
+static uint32_t s_restartAt = 0;
+static void otaUpload();   // 前向声明
+
 // 局域网
 static bool      s_srvOn = false;
 static int       s_upBytes = 0;
 static String    s_upName;
 
 static WebServer s_srv(80);
+static String   s_cacheHtml;      // 目录页缓存（SD 列表很慢，15 秒内复用）
+static String   s_cacheDir;
+static uint32_t s_cacheAt = 0;
 
 static void toast(const char* m) { s_msg = m; s_msgAt = millis(); }
 
@@ -127,20 +141,30 @@ static String humanSize(uint32_t b) {
 }
 
 static void srvSendList() {
-  String page = "<!doctype html><meta charset=utf-8><title>ADV 文件</title>";
+  if (s_cacheDir == s_dir && s_cacheHtml.length() && millis() - s_cacheAt < 15000) {
+    s_srv.send(200, "text/html; charset=utf-8", s_cacheHtml);
+    return;
+  }
+  String page;
+  page.reserve(6000);
+  page = "<!doctype html><meta charset=utf-8><title>ADV 文件</title>";
   page += "<style>body{font:15px/1.6 system-ui;background:#0d1117;color:#e6edf3;margin:16px}"
           "a{color:#58a6ff;text-decoration:none}li{margin:4px 0}input[type=file]{color:#e6edf3}"
           "code{color:#8b949e}</style>";
   page += "<h3>ADV PocketOS · " + s_dir + "</h3>";
   page += "<form method=post action=/up enctype=multipart/form-data>"
-          "<input type=file name=f multiple> <button>上传到当前目录</button></form><ul>";
+          "<input type=file name=f multiple> <button>上传到当前目录</button></form>";
+  page += "<form method=post action=/ota enctype=multipart/form-data onsubmit=\"return confirm('确认升级固件？升级期间请勿断电')\">"
+          "<input type=file name=f accept=\".bin\"> <button>升级固件(.bin)</button></form><ul>";
 
   if (s_dir != "/") page += "<li><a href=/?d=" + urlEnc(s_dir.substring(0, s_dir.lastIndexOf('/') ? s_dir.lastIndexOf('/') : 1)) + ">.. 上层</a></li>";
 
   File d = SD.open(s_dir);
   if (d) {
+    int shown = 0;
     File f = d.openNextFile();
     while (f) {
+      if (++shown > 150) { f.close(); page += "<li>（超过 150 项，仅显示前 150 条）</li>"; break; }
       String nm(f.name());
       int sl = nm.lastIndexOf('/');
       if (sl >= 0) nm = nm.substring(sl + 1);
@@ -162,6 +186,7 @@ static void srvSendList() {
     d.close();
   }
   page += "</ul>";
+  s_cacheHtml = page; s_cacheDir = s_dir; s_cacheAt = millis();
   s_srv.send(200, "text/html; charset=utf-8", page);
 }
 
@@ -186,6 +211,7 @@ static void srvUpload() {
     File out = SD.open(path, FILE_APPEND);
     if (out) { out.write(up.buf, up.currentSize); out.close(); s_upBytes += up.currentSize; }
   } else if (up.status == UPLOAD_FILE_END) {
+    s_cacheAt = 0;
     char t[48]; snprintf(t, sizeof(t), "收到 %s (%d B)", s_upName.c_str(), s_upBytes);
     toast(t);
   }
@@ -194,6 +220,7 @@ static void srvUpload() {
 static void srvDelete() {
   String f = s_srv.arg("f");
   if (f.length() && SD.exists(f)) SD.remove(f);
+  s_cacheAt = 0;
   String back = f.substring(0, f.lastIndexOf('/'));
   if (!back.length()) back = "/";
   s_srv.sendHeader("Location", "/?d=" + urlEnc(back));
@@ -220,6 +247,10 @@ static void srvStart() {
   s_srv.on("/",        srvRoot);
   s_srv.on("/dl",      srvDownload);
   s_srv.on("/rm",      srvDelete);
+  s_srv.on("/ota", HTTP_POST, []() {
+    if (s_restartAt) s_srv.send(200, "text/plain; charset=utf-8", "升级成功，设备将在 3 秒后重启");
+    else             s_srv.send(500, "text/plain; charset=utf-8", "升级失败：固件无效或写入出错");
+  }, otaUpload);
   s_srv.on("/up", HTTP_POST, []() {
     s_srv.sendHeader("Location", "/");
     s_srv.send(302, "text/plain", "");
@@ -235,8 +266,66 @@ static void srvStop() {
   toast("文件服务已停止");
 }
 
+// ---------------- 固件镜像校验 ----------------
+static void draw();   // 前向声明
+
+static bool looksLikeApp(const uint8_t* b, size_t n) {
+  if (n < 32 || b[0] != 0xE9) return false;          // ESP 镜像魔数
+  for (size_t i = 0; i + 4 <= n; i += 4) {           // 应用描述符 0xABCD5432
+    uint32_t v = (uint32_t)b[i] | ((uint32_t)b[i+1] << 8) |
+                 ((uint32_t)b[i+2] << 16) | ((uint32_t)b[i+3] << 24);
+    if (v == 0xABCD5432u) return true;
+  }
+  return false;
+}
+
+// ---------------- 局域网 OTA 上传 ----------------
+static void otaUpload() {
+  HTTPUpload& up = s_srv.upload();
+
+  if (up.status == UPLOAD_FILE_START) {
+    s_otaBad = false; s_otaDone = 0; s_otaTotal = up.totalSize;
+    s_otaP = esp_ota_get_next_update_partition(nullptr);
+    if (!s_otaP) { s_otaBad = true; toast("无可用升级分区"); return; }
+    if (s_otaTotal && s_otaTotal > s_otaP->size) { s_otaBad = true; toast("固件过大"); return; }
+    if (esp_ota_begin(s_otaP, OTA_SIZE_UNKNOWN, &s_otaH) != ESP_OK) { s_otaBad = true; toast("写入初始化失败"); return; }
+    s_instPct = 0; draw();
+
+  } else if (up.status == UPLOAD_FILE_WRITE) {
+    if (s_otaBad) return;
+    if (s_otaDone == 0 && !looksLikeApp(up.buf, up.currentSize)) {
+      s_otaBad = true; esp_ota_abort(s_otaH); s_instPct = -1; toast("不是应用固件"); return;
+    }
+    if (esp_ota_write(s_otaH, up.buf, up.currentSize) != ESP_OK) {
+      s_otaBad = true; esp_ota_abort(s_otaH); s_instPct = -1; toast("写入失败"); return;
+    }
+    s_otaDone += up.currentSize;
+    if (s_otaTotal) { s_instPct = (int)(s_otaDone * 100 / s_otaTotal); draw(); }
+
+  } else if (up.status == UPLOAD_FILE_END) {
+    if (s_otaBad) { s_instPct = -1; return; }
+    if (esp_ota_end(s_otaH) != ESP_OK) { s_otaBad = true; s_instPct = -1; toast("固件校验失败"); return; }
+    if (esp_ota_set_boot_partition(s_otaP) != ESP_OK) { s_otaBad = true; s_instPct = -1; toast("切换启动失败"); return; }
+    s_instPct = 100; draw();
+    s_restartAt = millis() + 3000;
+  }
+}
+
 // ---------------- 绘制 ----------------
 static void draw() {
+  if (s_instPct >= 0) {                        // 安装进度
+    UI::starfield(millis());
+    UI::title("正在安装固件");
+    UI::t12(10, 34, "请勿断电，勿拔卡", UI::C_RED);
+    UI::c().drawRect(10, 58, 220, 20, UI::C_WHITE);
+    int w = (int)(216.0f * s_instPct / 100.0f);
+    if (w > 0) UI::c().fillRect(12, 60, w, 16, UI::C_GREEN);
+    char pb[16]; snprintf(pb, sizeof(pb), "%d%%", s_instPct);
+    UI::t16(SCREEN_W / 2 - 12, 86, pb, UI::C_WHITE);
+    UI::statusBar("安装完成后自动重启");
+    UI::push();
+    return;
+  }
   UI::starfield(millis());
   char t[48];
   if (s_srvOn) snprintf(t, sizeof(t), "共享 %s", WiFi.localIP().toString().c_str());
@@ -307,7 +396,10 @@ void enter() {
 }
 
 bool loop() {
+  if (s_restartAt && millis() > s_restartAt) esp_restart();
   if (s_srvOn) s_srv.handleClient();
+
+  if (s_instPct >= 0) { delay(20); return true; }   // 写入中不响应按键
 
   KeyEvt e;
   inputPoll(e);

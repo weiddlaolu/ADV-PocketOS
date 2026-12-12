@@ -232,8 +232,16 @@ static void draw() {
     UI::t12(6, y, s_tracks[i].c_str(), cur ? UI::C_YELLOW : UI::C_WHITE);
     if (s_playing && s_now == s_tracks[i]) UI::t12(212, y, s_paused ? "‖" : "▶", UI::C_CYAN);
   }
+  if (s_playing && s_src) {
+    uint32_t sz = s_src->getSize();
+    uint32_t p  = s_src->getPos();
+    int pct = sz ? (int)((uint64_t)p * 100 / sz) : 0;
+    if (pct > 100) pct = 100;
+    UI::c().drawRoundRect(8, 100, SCREEN_W - 16, 8, 3, UI::C_DGRAY);
+    if (pct > 0) UI::c().fillRoundRect(9, 101, (SCREEN_W - 18) * pct / 100, 6, 3, UI::C_CYAN);
+  }
   char b[48];
-  if (s_playing) snprintf(b, sizeof(b), "v%d 空格=停  ,/ =音量  、退出", (int)M5.Speaker.getVolume());
+  if (s_playing) snprintf(b, sizeof(b), "←→切歌 空格停 v%d", (int)M5.Speaker.getVolume());
   else           snprintf(b, sizeof(b), "%d/%d v%d h%dk  Enter播放", s_sel + 1, s_n,
                           (int)M5.Speaker.getVolume(), (int)(ESP.getFreeHeap()/1024));
   UI::statusBar(b);
@@ -251,6 +259,12 @@ bool loop() {
   bool hasEvt = inputPoll(e);        // 先收键，再解码——否则播放时按键被拖住
   if (hasEvt) {
     if (e.back || e.ch == '`' || e.ch == 0x1B) { audioStop(); s_playing = false; UI::restore(); return false; }
+    else if (s_playing && (e.left || e.ch == '[')) {          // 上一首
+      s_sel = (s_sel + s_n - 1) % max(s_n, 1); play(s_sel); Sound::ok(); draw();
+    }
+    else if (s_playing && (e.right || e.ch == ']')) {         // 下一首
+      s_sel = (s_sel + 1) % max(s_n, 1); play(s_sel); Sound::ok(); draw();
+    }
     else if (e.up)   { s_sel = (s_sel + s_n - 1) % max(s_n, 1); Sound::key(); draw(); }
     else if (e.down) { s_sel = (s_sel + 1) % max(s_n, 1); Sound::key(); draw(); }
     else if (e.ok)   { play(s_sel); Sound::ok(); draw(); }
@@ -260,8 +274,8 @@ bool loop() {
     else if (e.space) {                 // 空格 = 停止播放
       if (s_playing) { audioStop(); s_playing = false; s_paused = false; }
       Sound::key(); draw();
-    } else if (e.left || e.right || e.ch == ',' || e.ch == '/' ||
-               e.ch == '[' || e.ch == ']' || e.ch == '-' || e.ch == '=') {
+    } else if (!s_playing && (e.left || e.right || e.ch == ',' || e.ch == '/' ||
+               e.ch == '[' || e.ch == ']' || e.ch == '-' || e.ch == '=')) {
       bool up = (e.right || e.ch == '/' || e.ch == ']' || e.ch == '=');
       int step = up ? 20 : -20;
       int v = max(0, min(255, (int)M5.Speaker.getVolume() + step));

@@ -8,4 +8,6 @@ namespace Sound {
   void ok();
   void err();
   void setVolume(uint8_t v);
+  void setKeyEnabled(bool on);
+  bool keyEnabled();
 }

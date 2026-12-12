@@ -1,4 +1,5 @@
 // ============ ADV PocketOS 全局配置 ============
+#define FW_VERSION "v1.5.0"
 // 只改这一个文件就能适配你的板子差异
 #pragma once
 #include <Arduino.h>
@@ -8,7 +9,7 @@
 #define PIN_SD_SCK   40
 #define PIN_SD_MISO  39
 #define PIN_SD_MOSI  14
-#define SD_FREQ      20000000UL
+#define SD_FREQ      40000000UL   // 40MHz；失败时 main 会回退到 20MHz
 
 // ---------- 红外 ----------
 #define PIN_IR_TX    44      // 官方 IR_TX_PIN=44；ADV 只有一颗红外"发射管"，无接收头

@@ -9,8 +9,12 @@ void inputBegin() {
   M5Cardputer.Keyboard.begin();
 }
 
+static uint32_t s_lastEvt = 0;
+uint32_t lastEventMs() { return s_lastEvt; }
+
 bool inputPoll(KeyEvt& e) {
   e = KeyEvt();
+  s_lastEvt = millis();
   M5Cardputer.update();          // 关键：不调用它，Keyboard 状态永远不刷新
   if (!M5Cardputer.Keyboard.isChange()) return false;
 

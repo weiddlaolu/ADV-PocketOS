@@ -1,6 +1,7 @@
 #include <M5Unified.h>
 #include <WiFi.h>
 #include <PubSubClient.h>
+#include <SD.h>
 #include "config.h"
 #include "ui.h"
 #include "input.h"
@@ -8,6 +9,7 @@
 #include "sound.h"
 #include "net.h"
 #include "apps.h"
+#include "settings.h"
 
 namespace AppChat {
 
@@ -19,6 +21,7 @@ static int s_n = 0;
 static int s_scroll = 0;        // 0 = 最新在底部
 static String s_input;
 static String s_nick;
+static String s_topic;
 static String s_status = "未连接";
 
 // ---------- 在线状态（MQTT retain + 遗嘱 + 心跳）----------
@@ -77,6 +80,33 @@ static void trimMsgs() {
   }
 }
 
+// ---------- 聊天历史（落盘到 SD）----------
+#define CHAT_HIST "/chat/history.txt"
+static void histAppend(const String& line) {
+  if (!sdReady()) return;
+  if (!SD.exists("/chat")) SD.mkdir("/chat");
+  File f = SD.open(CHAT_HIST, FILE_APPEND);
+  if (f) { f.println(line); f.close(); }
+}
+
+static void histLoad() {
+  if (!sdReady() || !SD.exists(CHAT_HIST)) return;
+  File f = SD.open(CHAT_HIST);
+  if (!f) return;
+  String tmp[CHAT_MAX];
+  int n = 0;
+  while (f.available()) {
+    String l = f.readStringUntil(0x0A);
+    l.trim();
+    if (!l.length()) continue;
+    if (n < CHAT_MAX) tmp[n++] = l;
+    else { for (int i = 1; i < CHAT_MAX; i++) tmp[i - 1] = tmp[i]; tmp[CHAT_MAX - 1] = l; }
+  }
+  f.close();
+  for (int i = 0; i < n; i++) s_msgs[i] = tmp[i];
+  s_n = n;
+}
+
 static void pushMsg(const String& who, const String& text) {
   if (s_n >= CHAT_MAX) {
     for (int i = 1; i < CHAT_MAX; i++) s_msgs[i - 1] = s_msgs[i];
@@ -84,6 +114,7 @@ static void pushMsg(const String& who, const String& text) {
   }
   s_msgs[s_n++] = who + ": " + text;
   s_scroll = 0;
+  histAppend(s_msgs[s_n - 1]);
 }
 
 static void onMessage(char* topic, byte* payload, unsigned int len) {
@@ -175,8 +206,9 @@ static void draw() {
 }
 
 void enter() {
-  s_nick = macNick();
+  s_nick = Settings::nick().length() ? Settings::nick() : macNick();
   s_n = 0;
+  histLoad();
   s_input = "";
   s_scroll = 0;
   s_typing = false;
@@ -234,7 +266,7 @@ bool loop() {
       if (s_input.length()) {
         String payload = s_nick + "|" + s_input;
         bool sent = false;
-        if (s_mqtt.connected()) sent = s_mqtt.publish(MQTT_TOPIC, payload.c_str());
+        if (s_mqtt.connected()) sent = s_mqtt.publish(s_topic.c_str(), payload.c_str());
         if (sent) {
           pushMsg(s_nick, s_input);
           Sound::ok();

@@ -1,0 +1,8 @@
+# ADV PocketOS 双 OTA 分区表（8MB Flash）
+# 关键：app0 仍在 0x10000，保持与 M5Launcher 安装路径兼容
+# 两个 app 槽各 3MB，nvs 保持 0x9000 起（升级不丢 WiFi 配置）
+nvs,      data, nvs,     0x9000,  0x5000,
+otadata,  data, ota,     0xe000,  0x2000,
+app0,     app,  ota_0,   0x10000, 0x300000,
+app1,     app,  ota_1,   0x310000,0x300000,
+spiffs,   data, spiffs,  0x610000,0x1F0000,

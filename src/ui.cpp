@@ -40,23 +40,45 @@ void restore() {
 // ---------- 星空 ----------
 void starfield(uint32_t ms) {
   s_canvas.fillSprite(C_BLACK);
-  const float ph = ms * 0.0018f;
-  for (int i = 0; i < STAR_COUNT; i++) {
-    uint8_t br = s_stars[i].b;
-    int tw = (int)(br * (0.72f + 0.28f * sinf(ph + s_stars[i].ph * 0.024f)));
-    if (tw < 12) tw = 12;
-    uint16_t col = s_canvas.color565(tw, tw, tw > 200 ? 255 : tw + 20);
-    s_canvas.drawPixel(s_stars[i].x, s_stars[i].y, col);
-    if (br > 170) {
-      s_canvas.drawPixel(s_stars[i].x + 1, s_stars[i].y, s_canvas.color565(tw / 3, tw / 3, tw / 3));
-      s_canvas.drawPixel(s_stars[i].x, s_stars[i].y + 1, s_canvas.color565(tw / 3, tw / 3, tw / 3));
+
+  // 闪烁亮度按 5Hz 量化，避免每帧算 sinf
+  static uint32_t s_twAt = 0;
+  static uint8_t  s_tw[STAR_COUNT];
+  if (ms - s_twAt > 180) {
+    s_twAt = ms;
+    const float ph = ms * 0.0018f;
+    for (int i = 0; i < STAR_COUNT; i++) {
+      int tw = (int)(s_stars[i].b * (0.72f + 0.28f * sinf(ph + s_stars[i].ph * 0.024f)));
+      if (tw < 12) tw = 12;
+      s_tw[i] = (uint8_t)tw;
+    }
+    // 银河带静态化：只算一次
+    static bool s_bandDone = false;
+    static int16_t s_bandY[SCREEN_W];
+    if (!s_bandDone) {
+      for (int x = 0; x < SCREEN_W; x += 3)
+        s_bandY[x] = (int16_t)(24 + (int)(6 * sinf(x * 0.05f)));
+      s_bandDone = true;
     }
   }
-  // 顶部一条极淡的银河带
-  for (int x = 0; x < SCREEN_W; x += 3) {
-    int y = 24 + (int)(6 * sinf(x * 0.05f + ph * 0.4f));
-    s_canvas.drawPixel(x, y, s_canvas.color565(18, 18, 30));
+
+  for (int i = 0; i < STAR_COUNT; i++) {
+    uint8_t tw = s_tw[i];
+    uint16_t col = s_canvas.color565(tw, tw, tw > 200 ? 255 : tw + 20);
+    s_canvas.drawPixel(s_stars[i].x, s_stars[i].y, col);
+    if (s_stars[i].b > 200) {
+      s_canvas.drawPixel(s_stars[i].x + 1, s_stars[i].y, s_canvas.color565(tw / 3, tw / 3, tw / 3));
+    }
   }
+
+  static bool s_band2 = false;
+  static int16_t s_by[SCREEN_W];
+  if (!s_band2) {
+    for (int x = 0; x < SCREEN_W; x += 3) s_by[x] = (int16_t)(24 + (int)(6 * sinf(x * 0.05f)));
+    s_band2 = true;
+  }
+  for (int x = 0; x < SCREEN_W; x += 3)
+    s_canvas.drawPixel(x, s_by[x], s_canvas.color565(18, 18, 30));
 }
 
 // ---------- 文字 ----------
@@ -81,7 +103,13 @@ void tCenter(int y, const char* s, uint16_t col, int size) {
 // ---------- 标题条 ----------
 void title(const char* txt) {
   s_canvas.fillRect(0, 0, SCREEN_W, 16, C_NAVY);
-  s_canvas.drawFastHLine(0, 16, SCREEN_W, C_CYAN);
+  // 标题下渐变装饰线（左深右亮的青色）
+  for (int x = 0; x < SCREEN_W; x++) {
+    uint8_t g = (uint8_t)(90 + x * 120 / SCREEN_W);
+    uint16_t c = s_canvas.color565(0, g, 200);
+    s_canvas.drawPixel(x, 16, c);
+    s_canvas.drawPixel(x, 17, c);
+  }
   t12(4, 1, txt, C_WHITE);
 }
 
@@ -94,7 +122,8 @@ void wifiIcon(int x, int y, bool on) {
 }
 
 void statusBar(const char* right) {
-  s_canvas.drawFastHLine(0, SCREEN_H - 14, SCREEN_W, C_DGRAY);
+  s_canvas.fillRect(0, SCREEN_H - 14, SCREEN_W, 14, 0x0841);   // 状态栏底色
+  s_canvas.drawFastHLine(0, SCREEN_H - 14, SCREEN_W, 0x0320);
   wifiIcon(3, SCREEN_H - 14, Net::online());
   if (right) {
     int w = textW(right, 12);
@@ -218,6 +247,18 @@ static void icoFile(int cx, int cy, float k) {
     s_canvas.drawFastHLine(cx - w / 2 + 3, cy - h + 6 + i * 3, w - 6, C_NAVY);
 }
 
+static void icoGear(int cx, int cy, float k) {
+  int r = (int)(8 * k);
+  for (int i = 0; i < 8; i++) {
+    float a = i * 0.7854f;
+    int x1 = cx + (int)(cosf(a) * (r + 3)), y1 = cy + (int)(sinf(a) * (r + 3));
+    s_canvas.fillRect(x1 - 2, y1 - 2, 4, 4, C_CYAN);
+  }
+  s_canvas.fillCircle(cx, cy, r, C_GRAY);
+  s_canvas.drawCircle(cx, cy, r, C_WHITE);
+  s_canvas.fillCircle(cx, cy, (int)(r * 0.42f), C_NAVY);
+}
+
 void icon(uint8_t id, int x, int y, bool selected, float scale) {
   int cx = x, cy = y;
   if (selected) {
@@ -236,6 +277,7 @@ void icon(uint8_t id, int x, int y, bool selected, float scale) {
     case IC_WEATHER: icoWeather(cx, cy, scale); break;
     case IC_CHAT:    icoChat(cx, cy, scale); break;
     case IC_FILE:    icoFile(cx, cy, scale); break;
+    case IC_SET:     icoGear(cx, cy, scale); break;
   }
 }
 

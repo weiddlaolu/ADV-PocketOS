@@ -12,3 +12,4 @@ struct KeyEvt {
 void inputBegin();
 // 每帧调用一次；有事件返回 true
 bool inputPoll(KeyEvt& e);
+uint32_t lastEventMs();   // 最近一次按键的时间（用于自动息屏）
