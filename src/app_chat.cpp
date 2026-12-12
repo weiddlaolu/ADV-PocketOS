@@ -20,6 +20,36 @@ static int s_scroll = 0;        // 0 = 最新在底部
 static String s_input;
 static String s_nick;
 static String s_status = "未连接";
+
+// ---------- 在线状态（MQTT retain + 遗嘱 + 心跳）----------
+#define PRESENCE_PREFIX "advpocketos/presence/"
+#define PEER_MAX 8
+struct Peer { String nick; uint32_t lastSeen; bool online; };
+static Peer s_peers[PEER_MAX];
+static int  s_peerN = 0;
+
+static Peer* peerFind(const String& n) {
+  for (int i = 0; i < s_peerN; i++) if (s_peers[i].nick == n) return &s_peers[i];
+  return nullptr;
+}
+static void peerSet(const String& n, bool on) {
+  Peer* p = peerFind(n);
+  if (!p) {
+    if (s_peerN < PEER_MAX) p = &s_peers[s_peerN++];
+    else p = &s_peers[PEER_MAX - 1];
+  }
+  p->nick = n; p->online = on; p->lastSeen = millis();
+}
+static int onlineCount() {
+  int c = 0;
+  for (int i = 0; i < s_peerN; i++) if (s_peers[i].online) c++;
+  return c;
+}
+static void peerTick() {
+  uint32_t now = millis();
+  for (int i = 0; i < s_peerN; i++)
+    if (s_peers[i].online && now - s_peers[i].lastSeen > 70000) s_peers[i].online = false;
+}
 static void draw();
 static bool s_typing = false;
 
@@ -57,6 +87,15 @@ static void pushMsg(const String& who, const String& text) {
 }
 
 static void onMessage(char* topic, byte* payload, unsigned int len) {
+  {
+    String tp(topic);
+    if (tp.startsWith(PRESENCE_PREFIX)) {
+      String nick = tp.substring(strlen(PRESENCE_PREFIX));
+      String v; for (unsigned int i = 0; i < len && i < 8; i++) v += (char)payload[i];
+      peerSet(nick, v.startsWith("online"));
+      return;
+    }
+  }
   String s;
   for (unsigned int i = 0; i < len; i++) s += (char)payload[i];
   int bar = s.indexOf('|');
@@ -79,8 +118,11 @@ static bool mqttConnect() {
   String cid = s_nick + "-" + String(esp_random() % 1000);
   s_status = "连接中…";
   draw();
-  if (s_mqtt.connect(cid.c_str())) {
+  String willTopic = String(PRESENCE_PREFIX) + s_nick;
+  if (s_mqtt.connect(cid.c_str(), willTopic.c_str(), 1, true, "offline")) {
     s_mqtt.subscribe(MQTT_TOPIC);
+    s_mqtt.subscribe((String(PRESENCE_PREFIX) + "+").c_str());
+    s_mqtt.publish(willTopic.c_str(), "online", true);
     s_status = "在线 " + s_nick;
     return true;
   }
@@ -125,7 +167,10 @@ static void draw() {
     UI::t12(6, 88, cb, UI::C_GREEN);
   }
 
-  UI::statusBar(s_status.c_str());
+  char sb[56];
+  if (s_mqtt.connected()) snprintf(sb, sizeof(sb), "%d人在线 · %s", onlineCount(), s_nick.c_str());
+  else                   snprintf(sb, sizeof(sb), "%s", s_status.c_str());
+  UI::statusBar(sb);
   UI::push();
 }
 
@@ -144,6 +189,13 @@ void enter() {
 bool loop() {
   if (s_mqtt.connected()) {
     s_mqtt.loop();
+    static uint32_t hb = 0;
+    if (millis() - hb > 25000) {
+      hb = millis();
+      String wt = String(PRESENCE_PREFIX) + s_nick;
+      s_mqtt.publish(wt.c_str(), "online", true);
+      peerTick();
+    }
     static uint32_t t = 0;
     if (millis() - t > 1500) { t = millis(); draw(); }
   } else {
@@ -157,6 +209,11 @@ bool loop() {
   KeyEvt e;
   if (inputPoll(e)) {
     if (e.back) {
+      if (s_mqtt.connected()) {
+        String wt = String(PRESENCE_PREFIX) + s_nick;
+        s_mqtt.publish(wt.c_str(), "offline", true);
+        delay(80);
+      }
       s_mqtt.disconnect();
       return false;
     }
