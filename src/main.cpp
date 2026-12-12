@@ -21,8 +21,9 @@ const AppDef APPS[] = {
   {"游戏",   UI::IC_GAME,    AppGames::enter,   AppGames::loop},
   {"天气",   UI::IC_WEATHER, AppWeather::enter, AppWeather::loop},
   {"聊天",   UI::IC_CHAT,    AppChat::enter,    AppChat::loop},
+  {"文件",   UI::IC_FILE,    AppFiles::enter,   AppFiles::loop},
 };
-const uint8_t APP_COUNT_N = 8;
+const uint8_t APP_COUNT_N = 9;
 
 static bool s_sd = false;
 bool sdReady() { return s_sd; }

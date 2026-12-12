@@ -9,6 +9,7 @@ namespace AppIChing  { void enter(); bool loop(); }
 namespace AppGames   { void enter(); bool loop(); }
 namespace AppWeather { void enter(); bool loop(); }
 namespace AppChat    { void enter(); bool loop(); }
+namespace AppFiles   { void enter(); bool loop(); }
 
 struct AppDef {
   const char* name;

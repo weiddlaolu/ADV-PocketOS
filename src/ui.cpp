@@ -209,6 +209,15 @@ static void icoChat(int cx, int cy, float k) {
   s_canvas.drawRoundRect(cx - w / 2 + 6, cy, w, h, 3, C_WHITE);
 }
 
+static void icoFile(int cx, int cy, float k) {
+  int w = (int)(20 * k), h = (int)(14 * k);
+  s_canvas.fillRect(cx - w / 2, cy - h + 2, w, h, C_YELLOW);
+  s_canvas.fillRect(cx - w / 2, cy - h - 1, (int)(w * 0.45), 4, C_YELLOW);
+  s_canvas.drawRect(cx - w / 2, cy - h + 2, w, h, C_WHITE);
+  for (int i = 0; i < 3; i++)
+    s_canvas.drawFastHLine(cx - w / 2 + 3, cy - h + 6 + i * 3, w - 6, C_NAVY);
+}
+
 void icon(uint8_t id, int x, int y, bool selected, float scale) {
   int cx = x, cy = y;
   if (selected) {
@@ -226,6 +235,7 @@ void icon(uint8_t id, int x, int y, bool selected, float scale) {
     case IC_GAME:    icoGame(cx, cy, scale); break;
     case IC_WEATHER: icoWeather(cx, cy, scale); break;
     case IC_CHAT:    icoChat(cx, cy, scale); break;
+    case IC_FILE:    icoFile(cx, cy, scale); break;
   }
 }
 

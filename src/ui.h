@@ -7,7 +7,7 @@ namespace UI {
 
 enum IconId {
   IC_TIME = 0, IC_MUSIC, IC_RADIO, IC_NET, IC_REMOTE,
-  IC_ICHING, IC_GAME, IC_WEATHER, IC_CHAT
+  IC_ICHING, IC_GAME, IC_WEATHER, IC_CHAT, IC_FILE
 };
 
 // Win95 经典配色
