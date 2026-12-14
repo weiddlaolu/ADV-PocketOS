@@ -10,6 +10,8 @@
 #include "net.h"
 #include "apps.h"
 #include "settings.h"
+#include <M5Cardputer.h>
+#include "voice.h"
 
 namespace AppChat {
 
@@ -22,6 +24,8 @@ static int s_scroll = 0;        // 0 = 最新在底部
 static String s_input;
 static String s_nick;
 static String s_topic;
+static String s_vtopic;
+static bool   s_fnPrev = false;
 static String s_status = "未连接";
 
 // ---------- 在线状态（MQTT retain + 遗嘱 + 心跳）----------
@@ -118,6 +122,17 @@ static void pushMsg(const String& who, const String& text) {
 }
 
 static void onMessage(char* topic, byte* payload, unsigned int len) {
+  if (s_vtopic.length() && strcmp(topic, s_vtopic.c_str()) == 0) {
+    int vms = voice_on_chunk(topic, payload, len);
+    if (vms > 0) {
+      char vt[24];
+      snprintf(vt, sizeof(vt), "[语音] %.1f秒", vms / 1000.0f);
+      pushMsg(voice_last_sender(), vt);
+      Sound::ok();
+      s_scroll = 0;
+    }
+    return;
+  }
   {
     String tp(topic);
     if (tp.startsWith(PRESENCE_PREFIX)) {
@@ -151,8 +166,12 @@ static bool mqttConnect() {
   draw();
   String willTopic = String(PRESENCE_PREFIX) + s_nick;
   if (s_mqtt.connect(cid.c_str(), willTopic.c_str(), 1, true, "offline")) {
-    s_mqtt.subscribe(MQTT_TOPIC);
+    s_topic  = String("advpocketos/room") + String(Settings::channel());
+    s_vtopic = s_topic + "/v";
+    s_mqtt.subscribe(s_topic.c_str());
     s_mqtt.subscribe((String(PRESENCE_PREFIX) + "+").c_str());
+    s_mqtt.subscribe(s_vtopic.c_str());
+    voice_init(&s_mqtt, s_vtopic.c_str(), s_nick.c_str());
     s_mqtt.publish(willTopic.c_str(), "online", true);
     s_status = "在线 " + s_nick;
     return true;
@@ -180,9 +199,17 @@ static void draw() {
   UI::c().drawRect(2, 100, 236, 20, UI::C_WHITE);
   UI::c().fillRect(3, 101, 234, 18, 0x18E3);
   String shown = s_input;
-  if (s_typing) shown += "_";
-  if (!shown.length()) shown = "按字母输入，Enter 发送";
-  UI::t12(6, 104, shown.c_str(), s_input.length() ? UI::C_YELLOW : UI::C_DIM);
+  bool rec = voice_is_recording();
+  uint16_t barCol = s_input.length() ? UI::C_YELLOW : UI::C_DIM;
+  if (rec) {
+    char rb[36];
+    snprintf(rb, sizeof(rb), "● 录音 %.1fs  松开F发送", voice_record_ms() / 1000.0f);
+    shown = rb; barCol = UI::C_RED;
+  } else {
+    if (s_typing) shown += "_";
+    if (!shown.length()) shown = "字母输入 Enter发 · 按住F说话";
+  }
+  UI::t12(6, 104, shown.c_str(), barCol);
 
   // 拼音候选条（= 键切换中英）
   if (s_pyMode) {
@@ -229,13 +256,42 @@ bool loop() {
       peerTick();
     }
     static uint32_t t = 0;
-    if (millis() - t > 1500) { t = millis(); draw(); }
+    if (millis() - t > 1500 && !voice_is_playing() && !voice_is_recording()) { t = millis(); draw(); }
   } else {
     static uint32_t rt = 0;
     if (millis() - rt > 5000) {
       rt = millis();
       if (mqttConnect()) { draw(); }
     }
+  }
+
+  // ---- PTT：按住 Fn 说话 ----
+  M5Cardputer.update();
+  bool fnKey = M5Cardputer.Keyboard.isPressed() && M5Cardputer.Keyboard.keysState().fn;
+  if (fnKey && !s_fnPrev && !voice_is_recording()) {
+    if (voice_start_record()) s_status = "录音中";
+    else { s_status = "麦克风启动失败"; Sound::err(); }
+    draw();
+  } else if (!fnKey && s_fnPrev && voice_is_recording()) {
+    int vms = voice_stop_and_send();
+    if (vms > 0) {
+      char vt[24];
+      snprintf(vt, sizeof(vt), "[语音] %.1f秒", vms / 1000.0f);
+      pushMsg(s_nick, vt);
+      Sound::ok();
+      s_status = "在线";
+    } else {
+      s_status = "没录到内容";
+      Sound::err();
+    }
+    draw();
+  }
+  s_fnPrev = fnKey;
+
+  voice_loop();
+  if (voice_is_recording()) {
+    static uint32_t vt2 = 0;
+    if (millis() - vt2 > 400) { vt2 = millis(); draw(); }
   }
 
   KeyEvt e;
@@ -278,6 +334,9 @@ bool loop() {
         s_typing = false;
         draw();
       }
+    } else if (e.ch == 'p' || e.ch == 'P') {
+      if (!voice_play_last()) s_status = "没有可回放的录音";
+      Sound::key(); draw();
     } else if (e.space) {
       if (s_input.length() < 60) s_input += ' ';
       s_typing = true;

@@ -155,7 +155,7 @@ static void openApp(int idx) {
   // 外层读一次就把事件消费了，应用内部再读永远为空（方向键/退出失灵的真因）。
   while (APPS[idx].loop()) {
     idleTick();
-    delay(12);
+    delay(idx == 1 ? 3 : 12);     // 聊天(1)里有语音播放，轮询要更勤
   }
   if (s_scrOff) { M5.Display.setBrightness(Settings::brightValue()); s_scrOff = false; }
   drawMenu();
@@ -182,7 +182,7 @@ void setup() {
   cfg.fallback_board = m5::board_t::board_M5CardputerADV;   // 关键：强制认成 ADV，否则键盘走老款 GPIO 路径
   cfg.internal_imu = true;
   cfg.internal_spk = true;
-  cfg.internal_mic = false;
+  cfg.internal_mic = true;   // 语音消息需要麦克风
   M5.begin(cfg);
   M5Cardputer.begin(cfg, true);   // 第二参数=true 启用键盘
   Serial.begin(115200);
