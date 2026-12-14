@@ -43,7 +43,7 @@ bool inputPoll(KeyEvt& e) {
     if (c == 'a') { e.left = true; e.any = true; continue; }
     if (c == 'd') { e.right = true; e.any = true; continue; }
 #endif
-    if (c >= 0x20 && c < 0x7F && c != ' ') { e.ch = (char)c; e.any = true; }
+    if (!st.alt && c >= 0x20 && c < 0x7F && c != ' ') { e.ch = (char)c; e.any = true; }   // ALT 是功能键，不输入字符
   }
   return e.any;
 }

@@ -21,12 +21,14 @@ const AppDef APPS[] = {
   {"时间",   UI::IC_TIME,    AppTime::enter,    AppTime::loop},
   {"设置",   UI::IC_SET,     AppSettings::enter,AppSettings::loop},
   {"天气",   UI::IC_WEATHER, AppWeather::enter, AppWeather::loop},
+  {"新闻",   UI::IC_FILE,    AppNews::enter,    AppNews::loop},
+  {"股票",   UI::IC_STOCK,   AppStock::enter,   AppStock::loop},
   {"游戏",   UI::IC_GAME,    AppGames::enter,   AppGames::loop},
   {"遥控器", UI::IC_REMOTE,  AppIr::enter,      AppIr::loop},
   {"易数",   UI::IC_ICHING,  AppIChing::enter,  AppIChing::loop},
 };
 
-const uint8_t APP_COUNT_N = 10;
+const uint8_t APP_COUNT_N = 12;
 
 static bool s_sd = false;
 bool sdReady() { return s_sd; }

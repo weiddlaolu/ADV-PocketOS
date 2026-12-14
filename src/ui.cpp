@@ -131,6 +131,20 @@ void statusBar(const char* right) {
   }
 }
 
+void statusBarScroll(const char* text, uint32_t ms) {
+  statusBar(nullptr);
+  if (!text || !text[0]) return;
+  int w = textW(text, 12);
+  int avail = SCREEN_W - 8;
+  if (w <= avail) { t12(4, SCREEN_H - 13, text, C_DIM); return; }
+  int gap = 28;
+  uint32_t period = (uint32_t)(w + gap);
+  int off = (int)((ms / 35) % period);            // 每 35ms 滚 1px
+  s_canvas.setClipRect(0, SCREEN_H - 14, SCREEN_W, 14);
+  t12(SCREEN_W - off, SCREEN_H - 13, text, C_DIM);
+  s_canvas.clearClipRect();
+}
+
 // ---------- 经典窗口框 ----------
 void window(int x, int y, int w, int h, const char* t) {
   s_canvas.fillRect(x, y, w, h, C_GRAY);
@@ -259,6 +273,17 @@ static void icoGear(int cx, int cy, float k) {
   s_canvas.fillCircle(cx, cy, (int)(r * 0.42f), C_NAVY);
 }
 
+static void icoStock(int cx, int cy, float k) {
+  // 三根柱状线 + 一根折线，表示行情
+  int w = (int)(4 * k), gap = (int)(7 * k);
+  int x0 = cx - (int)(10 * k), y0 = cy + (int)(8 * k);
+  int h1 = (int)(10 * k), h2 = (int)(16 * k), h3 = (int)(22 * k);
+  s_canvas.fillRect(x0,        y0 - h1, w, h1, C_GREEN);
+  s_canvas.fillRect(x0 + gap,  y0 - h2, w, h2, C_RED);
+  s_canvas.fillRect(x0+gap*2,  y0 - h3, w, h3, C_RED);
+  s_canvas.drawFastHLine(x0 - 2, y0, (int)(26 * k), C_DIM);
+}
+
 void icon(uint8_t id, int x, int y, bool selected, float scale) {
   int cx = x, cy = y;
   if (selected) {
@@ -278,6 +303,7 @@ void icon(uint8_t id, int x, int y, bool selected, float scale) {
     case IC_CHAT:    icoChat(cx, cy, scale); break;
     case IC_FILE:    icoFile(cx, cy, scale); break;
     case IC_SET:     icoGear(cx, cy, scale); break;
+    case IC_STOCK:   icoStock(cx, cy, scale); break;
   }
 }
 

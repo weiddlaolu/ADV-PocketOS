@@ -26,6 +26,7 @@ static String s_nick;
 static String s_topic;
 static String s_vtopic;
 static bool   s_fnPrev = false;
+static bool   s_altPrev = false;
 static String s_status = "未连接";
 
 // ---------- 在线状态（MQTT retain + 遗嘱 + 心跳）----------
@@ -186,14 +187,16 @@ static void draw() {
   snprintf(t, sizeof(t), "聊天 %s %s", s_nick.c_str(), s_pyMode ? "[中]" : "[EN]");
   UI::title(t);
 
-  // 消息区（4 行）
-  int first = s_n - 4 - s_scroll * 1;
+  // 消息区（3 行 × 24px，16px 字——全站 UI 标准：最多 3 行、16px 起）
+  int first = s_n - 3 - s_scroll * 1;
   if (first < 0) first = 0;
-  for (int i = 0; i < 4; i++) {
+  UI::c().setClipRect(0, 18, SCREEN_W, 72);
+  for (int i = 0; i < 3; i++) {
     int idx = first + i;
     if (idx >= s_n) break;
-    UI::t12(4, 20 + i * 17, s_msgs[idx].c_str(), i == 3 ? UI::C_WHITE : UI::C_DIM);
+    UI::t16(4, 20 + i * 24, s_msgs[idx].c_str(), i == 2 ? UI::C_WHITE : UI::C_DIM);
   }
+  UI::c().clearClipRect();
 
   // 输入条
   UI::c().drawRect(2, 100, 236, 20, UI::C_WHITE);
@@ -225,10 +228,11 @@ static void draw() {
     UI::t12(6, 88, cb, UI::C_GREEN);
   }
 
-  char sb[56];
-  if (s_mqtt.connected()) snprintf(sb, sizeof(sb), "%d人在线 · %s", onlineCount(), s_nick.c_str());
-  else                   snprintf(sb, sizeof(sb), "%s", s_status.c_str());
-  UI::statusBar(sb);
+  char sb[140];
+  const char* hint = "↑↓翻页  F说话  ALT回放  =中英  Enter发  `退出";
+  if (s_mqtt.connected()) snprintf(sb, sizeof(sb), "%d人在线 · %s   %s", onlineCount(), s_nick.c_str(), hint);
+  else                   snprintf(sb, sizeof(sb), "%s   %s", s_status.c_str(), hint);
+  UI::statusBarScroll(sb, millis());
   UI::push();
 }
 
@@ -256,7 +260,7 @@ bool loop() {
       peerTick();
     }
     static uint32_t t = 0;
-    if (millis() - t > 1500 && !voice_is_playing() && !voice_is_recording()) { t = millis(); draw(); }
+    if (millis() - t > 350 && !voice_is_playing() && !voice_is_recording()) { t = millis(); draw(); }
   } else {
     static uint32_t rt = 0;
     if (millis() - rt > 5000) {
@@ -268,6 +272,15 @@ bool loop() {
   // ---- PTT：按住 Fn 说话 ----
   M5Cardputer.update();
   bool fnKey = M5Cardputer.Keyboard.isPressed() && M5Cardputer.Keyboard.keysState().fn;
+
+  // ---- ALT：回放刚录的那条（原 P 键占用拼音输入，已改）----
+  bool altKey = M5Cardputer.Keyboard.isPressed() && M5Cardputer.Keyboard.keysState().alt;
+  if (altKey && !s_altPrev) {
+    if (voice_play_last()) Sound::key();
+    else { s_status = "没有可回放的录音"; Sound::err(); }
+    draw();
+  }
+  s_altPrev = altKey;
   if (fnKey && !s_fnPrev && !voice_is_recording()) {
     if (voice_start_record()) s_status = "录音中";
     else { s_status = "麦克风启动失败"; Sound::err(); }
@@ -334,9 +347,6 @@ bool loop() {
         s_typing = false;
         draw();
       }
-    } else if (e.ch == 'p' || e.ch == 'P') {
-      if (!voice_play_last()) s_status = "没有可回放的录音";
-      Sound::key(); draw();
     } else if (e.space) {
       if (s_input.length() < 60) s_input += ' ';
       s_typing = true;

@@ -11,6 +11,8 @@ namespace AppWeather { void enter(); bool loop(); }
 namespace AppChat    { void enter(); bool loop(); }
 namespace AppFiles   { void enter(); bool loop(); }
 namespace AppSettings{ void enter(); bool loop(); }
+namespace AppNews    { void enter(); bool loop(); }
+namespace AppStock   { void enter(); bool loop(); }
 
 struct AppDef {
   const char* name;
