@@ -8,8 +8,8 @@
 
 | 文件 | 大小 | 用途 | MD5 |
 |---|---|---|---|
-| `ADV_PocketOS_v1.7_merged.bin` | 2,710,288 B | 整片烧录（0x0） | `bfd63babd742e6719fa76bda76306c1a` |
-| `ADV_PocketOS_v1.7_app.bin` | 2,644,752 B | M5Launcher / 网页升级（0x10000） | `7c2d45b8a3bb867b49a1ad839f8088ff` |
+| `ADV_PocketOS_v1.7_merged.bin` | 2,710,240 B | 整片烧录（0x0） | `41aaf03405db715c45a131b79b3191f2` |
+| `ADV_PocketOS_v1.7_app.bin` | 2,644,704 B | M5Launcher / 网页升级（0x10000） | `d638dbbd4ddeae579b9be52535582ce7` |
 
 ### 新增：新闻 App
 - 数据源：新浪滚动要闻（纯 HTTP、免 key，约 10KB / 5 条）

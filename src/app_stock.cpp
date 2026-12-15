@@ -246,8 +246,8 @@ static void drawList() {
   if (s_count == 0) UI::t12(8, 44, "按 Q 输入代码添加", UI::C_DIM);
 
   char sb[96];
-  if (s_msg[0]) snprintf(sb, sizeof(sb), "%s   Q代码  Enter详情  ↑↓  R刷新  `返回", s_msg);
-  else          snprintf(sb, sizeof(sb), "Q代码  Enter详情  ↑↓选择  R刷新  `返回");
+  if (s_msg[0]) snprintf(sb, sizeof(sb), "%s   ←输代码  Enter详情  ↑↓选择  R刷新  `返回", s_msg);
+  else          snprintf(sb, sizeof(sb), "←输代码  Enter详情  ↑↓选择  R刷新  `返回");
   UI::statusBarScroll(sb, millis());
   UI::push();
 }
