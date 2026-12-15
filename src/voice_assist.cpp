@@ -13,6 +13,7 @@
 #include <M5Unified.h>
 #include <M5Cardputer.h>
 #include <Preferences.h>
+#include <SPIFFS.h>
 
 #include "ui.h"
 #include "sound.h"
@@ -41,9 +42,13 @@ static const Cmd CMDS[] = {
 };
 static const int NCMD = (int)(sizeof(CMDS) / sizeof(CMDS[0]));
 
+// 模板格式版本：录音/算法变化时 +1，旧模板自动作废重学
+static const uint32_t TPL_VER = 2;
+
 // ---------------- 状态 ----------------
 static Preferences s_pref;
 static bool    s_prefOk  = false;
+static bool    s_fsOk    = false;
 static bool    s_inited = false;
 static bool    s_busy   = false;
 static bool    s_ctrlPrev = false;
@@ -56,25 +61,45 @@ static int     s_hitIdx = -1;        // recognize() 命中的命令下标
 static int     s_thresh = 60;        // DTW 归一化距离阈值（×10 尺度），越小越严
 static char    s_lastMsg[56] = "";
 
-// ---------------- NVS ----------------
-static void keyOf(int i, char* out, size_t n) { snprintf(out, n, "c%d", i); }
+// ---------------- 模板存储（SPIFFS，13 个 × 1014 B ≈ 13KB） ----------------
+static void tplPath(int i, char* out, size_t n) { snprintf(out, n, "/va/c%d.bin", i); }
 
 static bool hasTpl(int i) {
-  if (!s_prefOk) return false;
-  char k[8]; keyOf(i, k, sizeof(k));
-  return s_pref.getBytesLength(k) == KWS::TPL_BYTES;
+  if (!s_fsOk) return false;
+  char p[24]; tplPath(i, p, sizeof(p));
+  File f = SPIFFS.open(p, "r");
+  bool ok = f && f.size() == (size_t)KWS::TPL_BYTES;
+  if (f) f.close();
+  return ok;
 }
 
 static bool loadTpl(int i, int8_t* buf) {
-  if (!s_prefOk) return false;
-  char k[8]; keyOf(i, k, sizeof(k));
-  return s_pref.getBytes(k, buf, KWS::TPL_BYTES) == KWS::TPL_BYTES;
+  if (!s_fsOk) return false;
+  char p[24]; tplPath(i, p, sizeof(p));
+  File f = SPIFFS.open(p, "r");
+  if (!f) return false;
+  size_t n = f.read((uint8_t*)buf, KWS::TPL_BYTES);
+  f.close();
+  return n == (size_t)KWS::TPL_BYTES;
 }
 
 static bool saveTpl(int i, const int8_t* buf) {
-  if (!s_prefOk) return false;
-  char k[8]; keyOf(i, k, sizeof(k));
-  return s_pref.putBytes(k, buf, KWS::TPL_BYTES) == KWS::TPL_BYTES;
+  if (!s_fsOk) return false;
+  char p[24]; tplPath(i, p, sizeof(p));
+  File f = SPIFFS.open(p, "w");
+  if (!f) return false;
+  size_t n = f.write((const uint8_t*)buf, KWS::TPL_BYTES);
+  f.close();
+  return n == (size_t)KWS::TPL_BYTES;
+}
+
+static void clearTpl() {
+  if (s_fsOk) {
+    for (int i = 0; i < NCMD; i++) { char p[24]; tplPath(i, p, sizeof(p)); SPIFFS.remove(p); }
+  }
+  if (s_prefOk) {
+    for (int i = 0; i < NCMD; i++) { char k[8]; snprintf(k, sizeof(k), "c%d", i); s_pref.remove(k); }
+  }
 }
 
 static int tplCount() {
@@ -108,19 +133,25 @@ static bool learnOne(int i, int idx, int total) {
 
   hint2("请说", CMDS[i].word, UI::C_YELLOW);
   delay(700);
-  hint2("● 录音中", CMDS[i].word, UI::C_RED);
-
-  int n = KWS::recordAndExtract(s_cur);
-  if (n <= 0) {
-    hint2("录音失败", "检查麦克风", UI::C_RED);
+  int n = 0;
+  for (int attempt = 0; attempt < 2; attempt++) {
+    hint2(attempt ? "再录一次" : "● 录音中", CMDS[i].word, UI::C_RED);
+    n = KWS::recordAndExtract(s_cur);
+    if (n > 0) break;
+    if (KWS::lastRms() >= 0 && KWS::lastRms() < 25) hint2("没录到声音", "靠近麦克风再试", UI::C_RED);
+    else hint2("录音失败", "检查麦克风", UI::C_RED);
     Sound::err();
-    delay(800);
+    delay(700);
+  }
+  if (n <= 0) {
+    Serial.printf("[VA] learn %s fail rms=%d\n", CMDS[i].word, KWS::lastRms());
     return false;
   }
+  Serial.printf("[VA] learn %s ok rms=%d frames=%d\n", CMDS[i].word, KWS::lastRms(), n);
 
   hint2("处理中", nullptr, UI::C_DIM);
   if (!saveTpl(i, s_cur)) {
-    hint2("保存失败", "NVS 空间不足", UI::C_RED);
+    hint2("保存失败", "存储空间不足", UI::C_RED);
     Sound::err();
     delay(900);
     return false;
@@ -137,15 +168,23 @@ static void guideLearn() {
   hint2("开始学习", "每个词说一遍", UI::C_CYAN);
   delay(1100);
 
-  int idx = 0;
+  int idx = 0, ok = 0;
   for (int i = 0; i < NCMD; i++) {
     if (hasTpl(i)) continue;
-    learnOne(i, idx, total);
+    if (learnOne(i, idx, total)) ok++;
     idx++;
     if (idx < total) delay(250);
   }
 
-  hint2("学习完成", "按 Ctrl 试一下", UI::C_GREEN);
+  if (ok == 0) {
+    hint2("学习失败", "没录到声音，按 Ctrl 重来", UI::C_RED);
+    Sound::err();
+    delay(1200);
+    return;
+  }
+  char done[40];
+  snprintf(done, sizeof(done), "%d / %d 已学会", ok, total);
+  hint2("学习完成", done, UI::C_GREEN);
   Sound::ok();
   delay(1200);
 }
@@ -157,7 +196,8 @@ static bool recognize() {
 
   int n = KWS::recordAndExtract(s_cur);
   if (n <= 0) {
-    hint2("录音失败", nullptr, UI::C_RED);
+    hint2(KWS::lastRms() < 25 ? "没听到声音" : "录音失败", "靠近麦克风再说", UI::C_RED);
+    Serial.printf("[VA] rec fail rms=%d\n", KWS::lastRms());
     Sound::err();
     delay(700);
     return false;
@@ -191,6 +231,7 @@ static bool recognize() {
 
   snprintf(sub, sizeof(sub), "距离 %d / 阈值 %d", best, s_thresh);
   hint2(CMDS[bi].word, sub, UI::C_GREEN);
+  Serial.printf("[VA] best=%s d=%d frames=%d rms=%d\n", CMDS[bi].word, best, n, KWS::lastRms());
   snprintf(s_lastMsg, sizeof(s_lastMsg), "%s d=%d", CMDS[bi].word, best);
   s_hitIdx = bi;
   Sound::ok();
@@ -201,8 +242,17 @@ static bool recognize() {
 // ---------------- 对外 ----------------
 bool init() {
   if (s_inited) return true;
+  s_fsOk = SPIFFS.begin(true);         // 首次自动格式化 2MB spiffs 分区
   s_prefOk = s_pref.begin("vcmd", false);
-  bool ok = KWS::begin();
+  if (s_prefOk) {
+    uint32_t tv = s_pref.getUInt("tv", 0);
+    if (tv != TPL_VER) {
+      clearTpl();
+      s_pref.putUInt("tv", TPL_VER);
+      Serial.printf("[VA] tpl reset old=%u -> %u\n", (unsigned)tv, (unsigned)TPL_VER);
+    }
+  }
+  bool ok = KWS::begin() && s_fsOk;
   s_inited = ok;
   Serial.printf("[VA] init kws=%d nvs=%d tpl=%d heap=%u\n",
                 (int)ok, (int)s_prefOk, tplCount(), (unsigned)ESP.getFreeHeap());
@@ -213,6 +263,7 @@ bool busy() { return s_busy; }
 int  target() { return s_target; }
 
 bool tick() {
+  M5Cardputer.update();                      // 保证 keysState 是最新的
   bool ctrl = M5Cardputer.Keyboard.keysState().ctrl;
 
   // 只在上升沿触发一次
@@ -220,7 +271,13 @@ bool tick() {
   if (s_ctrlPrev) return false;
   s_ctrlPrev = true;
 
-  if (!s_inited) return false;
+  Serial.printf("[VA] ctrl inited=%d tpl=%d heap=%u\n", (int)s_inited, tplCount(), (unsigned)ESP.getFreeHeap());
+  if (!s_inited) {
+    hint2("语音不可用", "初始化失败", UI::C_RED);
+    Sound::err();
+    delay(1200);
+    return true;
+  }
 
   // 音频忙：语音消息正在录/放，不抢占 I2S
   if (voice_is_recording() || voice_is_playing()) {
@@ -235,15 +292,43 @@ bool tick() {
   s_target = -1;
   s_hitIdx = -1;
 
-  // 第一次：没有模板就走引导学习
+  // 第一次：没有模板时先确认，避免每次 Ctrl 都自动走 13 个词
   if (tplCount() == 0) {
-    guideLearn();
+    hint2("未学习", "Enter 开始学习   ` 取消", UI::C_YELLOW);
+    bool go = false;
+    uint32_t t0 = millis();
+    while (millis() - t0 < 15000) {
+      M5Cardputer.update();
+      if (M5Cardputer.Keyboard.isChange() && M5Cardputer.Keyboard.isPressed()) {
+        auto st = M5Cardputer.Keyboard.keysState();
+        if (st.enter) { go = true; break; }
+        if (st.opt) break;
+      }
+      delay(20);
+    }
+    if (go) guideLearn();
     s_busy = false;
     return true;             // 学完回菜单，不跳转
   }
 
   bool hit = recognize();
   s_busy = false;
+
+  if (!hit) {
+    // 没认出来：给一个重学的入口（Enter = 清模板重学，` = 返回）
+    hint2("没认出来", "Enter 重学   ` 返回", UI::C_YELLOW);
+    uint32_t t0 = millis();
+    while (millis() - t0 < 6000) {
+      M5Cardputer.update();
+      if (M5Cardputer.Keyboard.isChange() && M5Cardputer.Keyboard.isPressed()) {
+        auto st = M5Cardputer.Keyboard.keysState();
+        if (st.enter) { clearTpl(); guideLearn(); break; }
+        if (st.opt) break;
+      }
+      delay(20);
+    }
+    return true;
+  }
 
   if (hit && s_hitIdx >= 0 && s_hitIdx < NCMD) {
     s_target = CMDS[s_hitIdx].appIdx;

@@ -43,4 +43,7 @@ int dtwDistance(const int8_t* a, int na, const int8_t* b, int nb);
 // 录音期间是否处于"正在采集"
 bool isRecording();
 
+  // 最近一次录音的 RMS（<25 视为没录到声音，0 表示未录）
+  int lastRms();
+
 }  // namespace KWS

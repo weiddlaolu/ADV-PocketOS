@@ -21,6 +21,7 @@ static float    s_frame[NFFT];        // 2 KB
 static float    s_melE[N_MEL];
 
 static bool     s_ready = false;
+static int      s_lastRms = 0;
 static bool     s_recording = false;
 
 // ---------------- FFT（radix-2 迭代） ----------------
@@ -165,10 +166,11 @@ bool isRecording() { return s_recording; }
 
 int recordAndExtract(int8_t* out) {
   if (!s_ready || !out) return 0;
+  s_lastRms = 0;
 
-  // 释放喇叭占用的 I2S
   M5.Speaker.end();
   M5.Mic.end();
+  delay(20);
 
   auto mc = M5.Mic.config();
   mc.sample_rate = SR;
@@ -183,8 +185,17 @@ int recordAndExtract(int8_t* out) {
     return 0;
   }
 
-  s_recording = true;
+  // ES8311 上电后约 1 秒内样本可能全 0：先等 400ms，再丢掉前 100ms
+  delay(400);
   const int BLK = 320;
+  int warm = 0;
+  while (warm < SR / 10) {
+    if (!M5.Mic.record(s_pcm, BLK, SR)) break;
+    while (M5.Mic.isRecording()) delay(1);
+    warm += BLK;
+  }
+
+  s_recording = true;
   int got = 0;
   while (got + BLK <= REC_N) {
     if (!M5.Mic.record(s_pcm + got, BLK, SR)) break;
@@ -197,8 +208,17 @@ int recordAndExtract(int8_t* out) {
   M5.Speaker.begin();
 
   if (got < FRAME * 2) return 0;
+
+  // 统计 RMS：全静音时直接判失败，不再生成垃圾模板
+  double sq = 0;
+  for (int i = 0; i < got; i++) sq += (double)s_pcm[i] * (double)s_pcm[i];
+  s_lastRms = (int)sqrt(sq / (double)got);
+  if (s_lastRms < 25) return -1;
+
   return mfccFromPcm(s_pcm, got, out);
 }
+
+int lastRms() { return s_lastRms; }
 
 // ---------------- DTW ----------------
 // 带宽约束的 DTW，返回"每帧每维平均绝对差"
