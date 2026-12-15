@@ -8,6 +8,7 @@
 #include "net.h"
 #include "apps.h"
 #include "settings.h"
+#include "voice_assist.h"
 
 static const char* MENU_NAME[8] = {
   "时间", "音乐", "网络", "遥控器", "易数", "游戏", "天气", "聊天"
@@ -158,6 +159,12 @@ static void openApp(int idx) {
   // 外层读一次就把事件消费了，应用内部再读永远为空（方向键/退出失灵的真因）。
   while (APPS[idx].loop()) {
     idleTick();
+    if (VA::tick()) {
+      if (s_scrOff) { M5.Display.setBrightness(Settings::brightValue()); s_scrOff = false; }
+      int t = VA::target();
+      if (t >= 0 && t < APP_COUNT_N) { idx = (uint8_t)t; APPS[idx].enter(); continue; }
+      break;                      // 未识别 → 回菜单
+    }
     delay(idx == 1 ? 3 : 12);     // 聊天(1)里有语音播放，轮询要更勤
   }
   if (s_scrOff) { M5.Display.setBrightness(Settings::brightValue()); s_scrOff = false; }
@@ -210,11 +217,18 @@ void setup() {
   Sound::bootJingle();
 
   Net::begin();
+  VA::init();
   drawMenu();
 }
 
 void loop() {
   idleTick();
+  if (VA::tick()) {
+    if (s_scrOff) { M5.Display.setBrightness(Settings::brightValue()); s_scrOff = false; }
+    int t = VA::target();
+    if (t >= 0 && t < APP_COUNT_N) { s_cur = t; openApp(s_cur); }
+    return;
+  }
   KeyEvt e;
   if (inputPoll(e)) {
     if (e.left) {
