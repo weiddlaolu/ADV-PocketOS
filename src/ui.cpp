@@ -284,6 +284,17 @@ static void icoStock(int cx, int cy, float k) {
   s_canvas.drawFastHLine(x0 - 2, y0, (int)(26 * k), C_DIM);
 }
 
+static void icoStep(int cx, int cy, float k) {
+  // 行走的人：头 + 躯干 + 双腿 + 双臂
+  int r = (int)(4 * k);
+  s_canvas.fillCircle(cx, cy - (int)(13 * k), r, C_YELLOW);
+  s_canvas.drawLine(cx, cy - (int)(8 * k), cx, cy + (int)(2 * k), C_WHITE);
+  s_canvas.drawLine(cx, cy + (int)(2 * k), cx - (int)(6 * k), cy + (int)(11 * k), C_WHITE);
+  s_canvas.drawLine(cx, cy + (int)(2 * k), cx + (int)(6 * k), cy + (int)(11 * k), C_WHITE);
+  s_canvas.drawLine(cx, cy - (int)(5 * k), cx - (int)(8 * k), cy + (int)(2 * k), C_CYAN);
+  s_canvas.drawLine(cx, cy - (int)(5 * k), cx + (int)(8 * k), cy + (int)(2 * k), C_CYAN);
+}
+
 void icon(uint8_t id, int x, int y, bool selected, float scale) {
   int cx = x, cy = y;
   if (selected) {
@@ -304,6 +315,7 @@ void icon(uint8_t id, int x, int y, bool selected, float scale) {
     case IC_FILE:    icoFile(cx, cy, scale); break;
     case IC_SET:     icoGear(cx, cy, scale); break;
     case IC_STOCK:   icoStock(cx, cy, scale); break;
+    case IC_STEP:    icoStep(cx, cy, scale); break;
   }
 }
 

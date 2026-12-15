@@ -13,6 +13,7 @@ namespace AppFiles   { void enter(); bool loop(); }
 namespace AppSettings{ void enter(); bool loop(); }
 namespace AppNews    { void enter(); bool loop(); }
 namespace AppStock   { void enter(); bool loop(); }
+namespace AppStepSafe{ void enter(); bool loop(); }
 
 struct AppDef {
   const char* name;
