@@ -14,6 +14,7 @@
 #include "input.h"
 #include "sound.h"
 #include "net.h"
+#include <HTTPClient.h>
 #include "apps.h"
 
 namespace AppNews {
@@ -161,29 +162,12 @@ static void clearItems() {
 }
 
 // ---------------- 解析 ----------------
-static bool parseBody(const String& body) {
-  // 只取 5 个字段，避免把整份 JSON 装进内存
-  JsonDocument filter;
-  filter["result"]["data"][0]["title"]      = true;
-  filter["result"]["data"][0]["intro"]      = true;
-  filter["result"]["data"][0]["url"]        = true;
-  filter["result"]["data"][0]["ctime"]      = true;
-  filter["result"]["data"][0]["media_name"] = true;
-
-  JsonDocument doc;
-  DeserializationError err =
-      deserializeJson(doc, body, DeserializationOption::Filter(filter));
-  if (err) {
-    s_status = "解析失败";
-    return false;
-  }
-
+static bool parseDoc(JsonDocument& doc) {
   JsonArray arr = doc["result"]["data"];
   if (arr.isNull()) {
     s_status = "无数据字段";
     return false;
   }
-
   int n = 0;
   for (JsonObject o : arr) {
     if (n >= NEWS_MAX_ITEM) break;
@@ -209,7 +193,7 @@ static bool parseBody(const String& body) {
   return true;
 }
 
-// ---------------- 拉取（阻塞，≤5s） ----------------
+// ---------------- 拉取（流式解析，不把 14KB 整包放进堆） ----------------
 static bool fetchNews() {
   if (!Net::online()) {
     s_status = "网络断开";
@@ -220,15 +204,41 @@ static bool fetchNews() {
   char url[128];
   snprintf(url, sizeof(url), API_FMT, FEEDS[s_cat].lid);
 
-  String body = Net::get(url, 5000);
-  if (body.length() == 0) {
-    s_status = "获取失败，按键重试";
+  HTTPClient http;
+  http.setConnectTimeout(5000);
+  http.setTimeout(8000);
+  http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+  if (!http.begin(url)) {
+    s_status = "连接失败";
+    s_fail = true;
+    return false;
+  }
+  int code = http.GET();
+  Serial.printf("[news] GET %s -> %d len=%d heap=%u\n", url, code, (int)http.getSize(), (unsigned)ESP.getFreeHeap());
+  if (code != 200) {
+    s_status = String("HTTP ") + code;
+    http.end();
     s_fail = true;
     return false;
   }
 
-  bool ok = parseBody(body);
-  body = String();                 // 立即还堆
+  JsonDocument filter;
+  filter["result"]["data"][0]["title"]      = true;
+  filter["result"]["data"][0]["intro"]      = true;
+  filter["result"]["data"][0]["url"]        = true;
+  filter["result"]["data"][0]["ctime"]      = true;
+  filter["result"]["data"][0]["media_name"] = true;
+
+  JsonDocument doc;
+  DeserializationError err = deserializeJson(doc, http.getStream(), DeserializationOption::Filter(filter));
+  http.end();
+  if (err) {
+    s_status = String("解析:") + err.c_str();
+    Serial.printf("[news] json err=%s\n", err.c_str());
+    s_fail = true;
+    return false;
+  }
+  bool ok = parseDoc(doc);
   s_fail = !ok;
   return ok;
 }
