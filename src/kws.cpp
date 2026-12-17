@@ -59,10 +59,6 @@ static void fft(float* re, float* im, int n) {
 bool begin() {
   if (s_ready) return true;
 
-  if (!s_pcm) {
-    s_pcm = (int16_t*)malloc(REC_N * sizeof(int16_t));
-    if (!s_pcm) return false;
-  }
 
   // 汉明窗
   for (int i = 0; i < FRAME; i++)
@@ -164,9 +160,19 @@ int mfccFromPcm(const int16_t* pcm, int n, int8_t* out) {
 // ---------------- 录音 ----------------
 bool isRecording() { return s_recording; }
 
+static void releasePcm() {
+  if (s_pcm) { free(s_pcm); s_pcm = nullptr; }
+}
+
 int recordAndExtract(int8_t* out) {
   if (!s_ready || !out) return 0;
   s_lastRms = 0;
+
+  // 录音缓冲按需分配、用完即还：避免常驻 25.6KB 把音乐的内存挤掉
+  if (!s_pcm) {
+    s_pcm = (int16_t*)malloc(REC_N * sizeof(int16_t));
+    if (!s_pcm) { Serial.println("[KWS] malloc fail"); return 0; }
+  }
 
   M5.Speaker.end();
   M5.Mic.end();
@@ -207,15 +213,17 @@ int recordAndExtract(int8_t* out) {
   M5.Mic.end();
   M5.Speaker.begin();
 
-  if (got < FRAME * 2) return 0;
+  if (got < FRAME * 2) { releasePcm(); return 0; }
 
   // 统计 RMS：全静音时直接判失败，不再生成垃圾模板
   double sq = 0;
   for (int i = 0; i < got; i++) sq += (double)s_pcm[i] * (double)s_pcm[i];
   s_lastRms = (int)sqrt(sq / (double)got);
-  if (s_lastRms < 25) return -1;
+  if (s_lastRms < 25) { releasePcm(); return -1; }
 
-  return mfccFromPcm(s_pcm, got, out);
+  int frames = mfccFromPcm(s_pcm, got, out);
+  releasePcm();
+  return frames;
 }
 
 int lastRms() { return s_lastRms; }

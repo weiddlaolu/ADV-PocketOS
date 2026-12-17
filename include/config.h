@@ -1,5 +1,5 @@
 // ============ ADV PocketOS 全局配置 ============
-#define FW_VERSION "v1.7.1"
+#define FW_VERSION "v1.7.2"
 // 只改这一个文件就能适配你的板子差异
 #pragma once
 #include <Arduino.h>
