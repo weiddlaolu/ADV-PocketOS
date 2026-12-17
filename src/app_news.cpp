@@ -208,6 +208,8 @@ static bool fetchNews() {
   http.setConnectTimeout(5000);
   http.setTimeout(8000);
   http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+  http.useHTTP10(true);            // 关键：避免 chunked，流式解析才拿得到纯 JSON
+  http.addHeader("Accept-Encoding", "identity");
   if (!http.begin(url)) {
     s_status = "连接失败";
     s_fail = true;
